@@ -1,0 +1,93 @@
+// Copied from mandal-savings by scripts/sync-shared.mjs. Do not edit here.
+/** Month key in the form 'YYYY-MM', e.g. '2026-12'. Sorts correctly as a string. */
+export type MonthKey = string
+
+export interface Account {
+  id: number
+  /** Person who owns the account, e.g. "Kashyap". One person can hold several accounts. */
+  person: string
+  /** Display label, e.g. "Kashyap/1" or "Mayur". */
+  label: string
+  isOwner?: boolean
+}
+
+export interface Loan {
+  id: string
+  accountId: number
+  /** Amount the member repays in total, e.g. 50,000. */
+  amount: number
+  /** Percent kept back when the loan is given, e.g. 10 → 5,000 kept on a 50,000 loan. */
+  deductionPct: number
+  /** Cash actually handed over, e.g. 45,000. */
+  disbursed: number
+  /** Monthly instalment, e.g. 5,000. */
+  emi: number
+  /** Number of instalments, e.g. 10. */
+  tenure: number
+  /** Month the loan was given. */
+  givenMonth: MonthKey
+  /** Month of the first instalment (normally the month after givenMonth). */
+  firstEmiMonth: MonthKey
+  note?: string
+  /** Row number in the paper loan register. */
+  regNo?: number
+  /** Name as written in the paper register, e.g. "Kashyap Soni". */
+  borrowerName?: string
+  /** Guarantor (સાક્ષી). */
+  guarantor?: string
+  /** True when the account was guessed from the register name and still needs the admin to confirm. */
+  needsCheck?: boolean
+}
+
+/** Terms for loans whose amount falls between minAmount and maxAmount (both included). */
+export interface LoanRule {
+  minAmount: number
+  /** null = no upper limit. */
+  maxAmount: number | null
+  deductionPct: number
+  tenure: number
+}
+
+export interface Settings {
+  mandalName: string
+  startMonth: MonthKey
+  monthlySaving: number
+  defaultDeductionPct: number
+  defaultTenure: number
+  /** Amount-based terms; the defaults above apply when none matches. */
+  loanRules: LoanRule[]
+}
+
+/** admin: everything, including logins. owner: whole register and loan rules. member: own accounts, read only. */
+export type Role = 'admin' | 'owner' | 'member'
+
+export interface User {
+  id: number
+  mandalId: number
+  username: string
+  name: string
+  role: Role
+  active: boolean
+  accountIds: number[]
+}
+
+export interface Payment {
+  /** Received in total for this month, including `claimed`. Less than what is due = part payment. */
+  amount: number
+  /** The part a member entered themselves and the owner has not confirmed yet. */
+  claimed?: number
+}
+
+export interface AppData {
+  /** 1 (older backups) only recorded whether a month was paid; 2 records amounts. */
+  version: 2
+  settings: Settings
+  accounts: Account[]
+  /** Monthly saving received: month → account id → payment. */
+  savings: Record<MonthKey, Record<number, Payment>>
+  loans: Loan[]
+  /** Instalments received: loan id → month → payment. */
+  emiPaid: Record<string, Record<MonthKey, Payment>>
+  /** Members only: loans on their accounts that are hidden until the admin confirms whose they are. */
+  unconfirmedLoans?: number
+}
