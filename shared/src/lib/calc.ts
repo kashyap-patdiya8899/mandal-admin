@@ -15,23 +15,45 @@ export function loanSchedule(l: Loan): MonthKey[] {
 }
 
 /** Kept-back % and number of EMIs the owner's rules give for this amount. */
-export function loanTerms(s: Settings, amount: number): { deductionPct: number; tenure: number } {
+export function loanTerms(s: Settings, amount: number): { deductionPct: number; tenure: number; reducing: boolean } {
   const rule = s.loanRules.find((r) => amount >= r.minAmount && (r.maxAmount === null || amount <= r.maxAmount))
-  return rule ?? { deductionPct: s.defaultDeductionPct, tenure: s.defaultTenure }
+  return { deductionPct: rule?.deductionPct ?? s.defaultDeductionPct, tenure: rule?.tenure ?? s.defaultTenure, reducing: !!s.reducing }
 }
 
 /** Cash handed over and monthly EMI. The EMI is rounded down; the last one collects the difference. */
-export function loanFigures(amount: number, deductionPct: number, tenure: number) {
+export function loanFigures(amount: number, deductionPct: number, tenure: number, reducing = false) {
   return {
-    disbursed: amount - Math.round((amount * deductionPct) / 100),
+    disbursed: reducing ? amount : amount - Math.round((amount * deductionPct) / 100),
     emi: Math.floor(amount / tenure),
   }
 }
 
-/** Instalment due in `month`; the last one takes whatever rounding left over. */
+type Terms = Pick<Loan, 'amount' | 'emi' | 'tenure' | 'deductionPct' | 'reducing'>
+
+/** Interest in the instalment number `i` (from 0): a month's percent of what is still owed before it. */
+const interestAt = (l: Terms, i: number) => (l.reducing ? Math.round(((l.amount - l.emi * i) * l.deductionPct) / 100) : 0)
+
+/** The loan part of an instalment; the last one takes whatever rounding left over. */
+const principalAt = (l: Terms, i: number) => (i === l.tenure - 1 ? l.amount - l.emi * (l.tenure - 1) : l.emi)
+
+/** Interest due in `month` on top of the loan part. 0 when the interest was kept back at the start. */
+export const emiInterest = (l: Loan, month: MonthKey) => interestAt(l, diffMonths(l.firstEmiMonth, month))
+
+/** Instalment due in `month`, with its interest. */
 export function emiAmount(l: Loan, month: MonthKey): number {
-  const isLast = month === addMonths(l.firstEmiMonth, l.tenure - 1)
-  return isLast ? l.amount - l.emi * (l.tenure - 1) : l.emi
+  const i = diffMonths(l.firstEmiMonth, month)
+  return principalAt(l, i) + interestAt(l, i)
+}
+
+/** All interest of a loan, when it is paid on time. */
+export const loanInterest = (l: Terms & Pick<Loan, 'disbursed'>) =>
+  l.amount - l.disbursed + sum(Array.from({ length: l.tenure }, (_, i) => interestAt(l, i)))
+
+/** What a new loan would look like. */
+export function loanPreview(amount: number, deductionPct: number, tenure: number, reducing: boolean) {
+  const l = { amount, deductionPct, tenure, reducing, ...loanFigures(amount, deductionPct, tenure, reducing) }
+  const at = (i: number) => principalAt(l, i) + interestAt(l, i)
+  return { disbursed: l.disbursed, emi: l.emi, interest: loanInterest(l), first: at(0), last: at(tenure - 1) }
 }
 
 export function emiReceived(d: AppData, l: Loan, month: MonthKey): number {
@@ -51,8 +73,13 @@ export function loanCollected(d: AppData, l: Loan): number {
   return sum(Object.values(d.emiPaid[l.id] ?? {}).map((p) => p.amount))
 }
 
+/** The part of a month's payment that is interest. A part payment covers the interest first. */
+const interestReceived = (d: AppData, l: Loan, month: MonthKey) => Math.min(emiReceived(d, l, month), emiInterest(l, month))
+
+/** Loan still owed, without interest of the months to come. */
 export function loanRemaining(d: AppData, l: Loan): number {
-  return Math.max(0, l.amount - loanCollected(d, l))
+  const interest = sum(Object.keys(d.emiPaid[l.id] ?? {}).map((m) => interestReceived(d, l, m)))
+  return Math.max(0, l.amount - (loanCollected(d, l) - interest))
 }
 
 /** Number of instalments still to be paid. */
@@ -150,28 +177,36 @@ export interface Stats {
   closedLoans: number
 }
 
+/** Everything received less everything given; from the opening balance on, if there is one. */
+function cashNow(d: AppData): number {
+  const { month: from, cash } = d.settings.opening ?? { month: '', cash: 0 }
+  const months = Object.keys(d.savings).filter((m) => m >= from)
+  const emis = d.loans.flatMap((l) => Object.entries(d.emiPaid[l.id] ?? {})).filter(([m]) => m >= from)
+  return cash + sum(months.map((m) => savingsIn(d, m))) + sum(emis.map(([, p]) => p.amount))
+    - sum(d.loans.filter((l) => l.givenMonth >= from).map((l) => l.disbursed))
+}
+
 export function computeStats(d: AppData): Stats {
   const savingsCollected = sum(Object.keys(d.savings).map((m) => savingsIn(d, m)))
   let emiCollected = 0
   let disbursed = 0
-  let interestEarned = 0
   let outstanding = 0
   let activeLoans = 0
   for (const l of d.loans) {
     emiCollected += loanCollected(d, l)
     disbursed += l.disbursed
-    interestEarned += l.amount - l.disbursed
     const rem = loanRemaining(d, l)
     outstanding += rem
     if (rem > 0) activeLoans++
   }
-  const cashInHand = savingsCollected + emiCollected - disbursed
+  const cashInHand = cashNow(d)
   const fundValue = cashInHand + outstanding
   return {
     savingsCollected,
     emiCollected,
     disbursed,
-    interestEarned,
+    // Whatever the fund holds beyond the members' own savings.
+    interestEarned: fundValue - savingsCollected,
     cashInHand,
     outstanding,
     fundValue,
@@ -213,7 +248,10 @@ export function monthSummary(d: AppData, month: MonthKey): MonthSummary {
 export interface CashBookRow {
   month: MonthKey
   savings: number
+  /** Loan EMIs received, with interest. */
   emi: number
+  /** The interest in `emi`. */
+  interest: number
   opening: number
   total: number
   disbursed: number
@@ -224,14 +262,15 @@ export interface CashBookRow {
  *  savings + loan EMIs + last month's balance = total, − loans given = this month's balance. */
 export function cashBook(d: AppData): CashBookRow[] {
   const rows: CashBookRow[] = []
-  let opening = 0
-  for (const month of monthRange(d.settings.startMonth, lastMonth(d))) {
+  let opening = d.settings.opening?.cash ?? 0
+  for (const month of monthRange(d.settings.opening?.month ?? d.settings.startMonth, lastMonth(d))) {
     const savings = savingsIn(d, month)
     const emi = sum(d.loans.map((l) => emiReceived(d, l, month)))
+    const interest = sum(d.loans.map((l) => interestReceived(d, l, month)))
     const disbursed = d.loans.filter((l) => l.givenMonth === month).reduce((s, l) => s + l.disbursed, 0)
     const total = opening + savings + emi
     const closing = total - disbursed
-    rows.push({ month, savings, emi, opening, total, disbursed, closing })
+    rows.push({ month, savings, emi, interest, opening, total, disbursed, closing })
     opening = closing
   }
   return rows

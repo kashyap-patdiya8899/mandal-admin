@@ -114,6 +114,7 @@ export function settingsPatch(o: Obj): Partial<Settings> {
   if (o.defaultDeductionPct !== undefined) out.defaultDeductionPct = pct(o.defaultDeductionPct)
   if (o.defaultTenure !== undefined) out.defaultTenure = tenure(o.defaultTenure)
   if (o.loanRules !== undefined) out.loanRules = loanRules(o.loanRules)
+  if (o.reducing !== undefined) out.reducing = bool(o.reducing, 'kind of interest')
   return out
 }
 
@@ -165,6 +166,7 @@ export function backup(v: unknown): AppData {
       accountId: known(l.accountId),
       amount: amount(l.amount, 'loan amount'),
       deductionPct: pct(l.deductionPct),
+      reducing: l.reducing === true || undefined,
       disbursed: int(l.disbursed, 'cash given', 0, 100_000_000),
       emi: int(l.emi, 'EMI', 1, 100_000_000),
       tenure: tenure(l.tenure),
@@ -191,6 +193,7 @@ export function backup(v: unknown): AppData {
     return loan
   })
 
+  const opening = s.opening === undefined ? undefined : obj(s.opening, 'opening balance')
   return {
     version: 2,
     settings: {
@@ -200,6 +203,8 @@ export function backup(v: unknown): AppData {
       defaultDeductionPct: pct(s.defaultDeductionPct),
       defaultTenure: tenure(s.defaultTenure),
       loanRules: loanRules(s.loanRules ?? []), // older backups have none
+      reducing: s.reducing === true || undefined,
+      opening: opening && { month: month(opening.month), cash: int(opening.cash, 'opening balance', 0, 1_000_000_000) },
     },
     accounts,
     savings,

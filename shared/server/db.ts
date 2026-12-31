@@ -77,6 +77,7 @@ const SCHEMA = [
     borrower_name text,
     guarantor text,
     needs_check boolean not null default false,
+    reducing boolean not null default false,
     primary key (mandal_id, id),
     foreign key (mandal_id, account_id) references accounts
   )`,
@@ -161,6 +162,9 @@ const ADD_MANDALS = [
   'drop table settings',
 ]
 
+/** Loans used to have only interest that is kept back at the start. */
+const ADD_REDUCING = ['alter table loans add column reducing boolean not null default false']
+
 const has = async (db: Db, table: string, column: string) =>
   (
     await db.query('select 1 from information_schema.columns where table_schema = current_schema() and table_name = $1 and column_name = $2', [
@@ -171,13 +175,16 @@ const has = async (db: Db, table: string, column: string) =>
 
 /** Create the tables, or bring an older database up to date. Quick when there is nothing to do. */
 export async function ensureSchema(db: Db) {
-  if (await has(db, 'mandals', 'id')) return
+  const ready = async (x: Db) => (await has(x, 'mandals', 'id')) && (await has(x, 'loans', 'reducing'))
+  if (await ready(db)) return
   await db.tx(async (t) => {
     await t.query('select pg_advisory_xact_lock(20250115)') // one server at a time
-    if (await has(t, 'mandals', 'id')) return
-    const steps = !(await has(t, 'settings', 'id'))
-      ? SCHEMA
-      : [...((await has(t, 'emi_paid', 'amount')) ? [] : ADD_AMOUNTS), ...ADD_MANDALS]
+    if (await ready(t)) return
+    const steps = (await has(t, 'mandals', 'id'))
+      ? ADD_REDUCING
+      : !(await has(t, 'settings', 'id'))
+        ? SCHEMA
+        : [...((await has(t, 'emi_paid', 'amount')) ? [] : ADD_AMOUNTS), ...ADD_MANDALS, ...ADD_REDUCING]
     for (const sql of steps) await t.query(sql)
   })
 }

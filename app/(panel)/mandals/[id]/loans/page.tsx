@@ -2,7 +2,7 @@
 import { type FormEvent, Fragment, useState } from 'react'
 import { Field } from '@/components/ui'
 import { useMandal } from '@/lib/mandal'
-import { computeStats, emiAmount, emiReceived, emisLeft, isEmiPaid, loanFigures, loanOverdue, loanRemaining, loanSchedule, loanTerms, rupee } from '@/shared/src/lib/calc'
+import { computeStats, emiAmount, emiInterest, emiReceived, emisLeft, isEmiPaid, loanOverdue, loanPreview, loanRemaining, loanSchedule, loanTerms, rupee } from '@/shared/src/lib/calc'
 import { addMonths, currentMonthKey, monthLabel } from '@/shared/src/lib/months'
 import type { Loan } from '@/shared/src/lib/types'
 
@@ -43,7 +43,7 @@ export default function Loans() {
                       <td>{monthLabel(l.givenMonth)}</td>
                       <td className="num">{rupee(l.amount)}</td>
                       <td className="num">{rupee(l.disbursed)}</td>
-                      <td className="num">{rupee(l.emi)}</td>
+                      <td className="num">{rupee(l.emi)}{l.reducing && <div className="muted small">+ {l.deductionPct}% a month</div>}</td>
                       <td className="num">{emisLeft(d, l)} of {l.tenure}{loanOverdue(d, l).length > 0 && <div><span className="tag bad">{loanOverdue(d, l).length} late</span></div>}</td>
                       <td className="num strong">{rupee(loanRemaining(d, l))}</td>
                       <td className="row-actions"><button className="plain" aria-expanded={open === l.id} onClick={() => setOpen(open === l.id ? undefined : l.id)}>{open === l.id ? 'Close' : 'Open'}</button></td>
@@ -72,7 +72,7 @@ function LoanDetail({ loan: l }: { loan: Loan }) {
           return (
             <button key={m} disabled={saving} className={`chip ${paid ? 'on' : got ? 'part' : ''}`} aria-pressed={paid}
               onClick={() => run('PUT', 'payment', { kind: 'emi', id: l.id, month: m, amount: paid ? 0 : emiAmount(l, m) })}>
-              {monthLabel(m)}<span>{paid ? '✓ ' : got ? `${rupee(got)} of ` : ''}{rupee(emiAmount(l, m))}</span>
+              {monthLabel(m)}<span>{paid ? '✓ ' : got ? `${rupee(got)} of ` : ''}{rupee(emiAmount(l, m))}{l.reducing && ` (interest ${rupee(emiInterest(l, m))})`}</span>
             </button>
           )
         })}
@@ -110,7 +110,7 @@ function LoanForm({ onDone }: { onDone: () => void }) {
   const terms = loanTerms(d.settings, Number(amount))
   const pct = Number(own.pct ?? terms.deductionPct)
   const tenure = Number(own.tenure ?? terms.tenure)
-  const figures = tenure > 0 ? loanFigures(Number(amount), pct, tenure) : { disbursed: 0, emi: 0 }
+  const figures = tenure > 0 ? loanPreview(Number(amount), pct, tenure, terms.reducing) : { disbursed: 0, emi: 0, interest: 0, first: 0, last: 0 }
   const cash = computeStats(d).cashInHand
 
   async function submit(e: FormEvent) {
@@ -133,7 +133,7 @@ function LoanForm({ onDone }: { onDone: () => void }) {
           </select>
         </Field>
         <Field label="Loan amount (₹)"><input type="number" min={1} required value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field label="Interest kept back (%)"><input type="number" min={0} max={99} step="any" required value={own.pct ?? terms.deductionPct} onChange={(e) => setOwn({ ...own, pct: e.target.value })} /></Field>
+        <Field label={terms.reducing ? 'Interest a month, reducing (%)' : 'Interest kept back (%)'}><input type="number" min={0} max={99} step="any" required value={own.pct ?? terms.deductionPct} onChange={(e) => setOwn({ ...own, pct: e.target.value })} /></Field>
         <Field label="Number of EMIs"><input type="number" min={1} max={120} required value={own.tenure ?? terms.tenure} onChange={(e) => setOwn({ ...own, tenure: e.target.value })} /></Field>
         <Field label="Month given"><input type="month" required value={given} onChange={(e) => { setGiven(e.target.value); if (e.target.value) setFirst(addMonths(e.target.value, 1)) }} /></Field>
         <Field label="First EMI month"><input type="month" required min={given} value={first} onChange={(e) => setFirst(e.target.value)} /></Field>
@@ -143,7 +143,7 @@ function LoanForm({ onDone }: { onDone: () => void }) {
       {first < now && (
         <label className="check"><input type="checkbox" checked={before} onChange={(e) => setBefore(e.target.checked)} />EMIs before {monthLabel(now)} are already received</label>
       )}
-      <p>Cash given <strong>{rupee(figures.disbursed)}</strong>, EMI <strong>{rupee(figures.emi)}</strong> a month. Cash in hand now: {rupee(cash)}.</p>
+      <p>Cash given <strong>{rupee(figures.disbursed)}</strong>, EMI <strong>{rupee(figures.emi)}</strong>{terms.reducing ? <> plus interest: <strong>{rupee(figures.first)}</strong> first, <strong>{rupee(figures.last)}</strong> last, {rupee(figures.interest)} interest in all.</> : ' a month.'} Cash in hand now: {rupee(cash)}.</p>
       {figures.disbursed > cash && <p className="bad-text">This is more than the cash in hand.</p>}
       <div className="actions">
         <button className="btn" disabled={saving}>Give loan</button>

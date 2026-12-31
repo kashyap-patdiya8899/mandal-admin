@@ -103,7 +103,7 @@ test('members, payments and loans of a mandal are managed from the panel, and on
 
   // The list of mandals shows the same money as the mandal itself.
   const row = (await panel('GET', 'mandals')).mandals.find((m) => m.id === first.mandalId)!
-  assert.deepEqual([row.savings + row.emiReceived - row.cashGiven, row.loaned - row.emiReceived, row.activeLoans, row.accounts, row.owner], [5900, 2600, 1, 4, 'Ramesh'])
+  assert.deepEqual([row.cashInHand, row.outstanding, row.activeLoans, row.accounts, row.owner], [5900, 2600, 1, 4, 'Ramesh'])
 
   // What a member enters in their app is waiting in the panel.
   const made = await panel('POST', at('users'), { name: 'Mayur', username: 'mayur', password: 'mayur-password', role: 'member', accountIds: [2] })

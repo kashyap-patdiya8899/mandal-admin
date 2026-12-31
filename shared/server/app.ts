@@ -158,13 +158,16 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
       const deductionPct = v.pct(body.deductionPct)
       const tenure = v.tenure(body.tenure)
       if (amount < tenure) throw new HttpError(400, 'Loan amount is too small for that many EMIs')
+      const { rows } = await db.query(`select coalesce((settings->>'reducing')::boolean, false) as reducing from mandals where id = $1`, [mandalId])
+      const reducing: boolean = rows[0].reducing
       const loan: Loan = {
         id: body.id === undefined ? randomUUID() : v.text(body.id, 'loan id', 60),
         accountId: v.int(body.accountId, 'account', 1, 100_000),
         amount,
         deductionPct,
         tenure,
-        ...loanFigures(amount, deductionPct, tenure),
+        reducing: reducing || undefined,
+        ...loanFigures(amount, deductionPct, tenure, reducing),
         givenMonth: v.month(body.givenMonth),
         firstEmiMonth: v.month(body.firstEmiMonth, 'first EMI month'),
         note: body.note ? v.text(body.note, 'note', 300) : undefined,
@@ -292,13 +295,15 @@ async function target(db: Db, mandalId: number, body: Record<string, unknown>, m
     return { mandalId, table: 'savings', column: 'account_id', id, month, due: rows[0].due }
   }
   const id = v.text(body.id, 'loan')
-  const { rows } = await db.query('select account_id, amount, emi, tenure, first_emi_month, needs_check from loans where mandal_id = $1 and id = $2', [
+  const { rows } = await db.query('select account_id, amount, deduction_pct, reducing, emi, tenure, first_emi_month, needs_check from loans where mandal_id = $1 and id = $2', [
     mandalId,
     id,
   ])
   const l = rows[0]
   if (!l || !mine(l.account_id) || (member?.role === 'member' && l.needs_check)) throw new HttpError(404, 'This loan no longer exists')
-  const loan = { amount: l.amount, emi: l.emi, tenure: l.tenure, firstEmiMonth: l.first_emi_month } as Loan
+  const loan = {
+    amount: l.amount, deductionPct: l.deduction_pct, reducing: l.reducing, emi: l.emi, tenure: l.tenure, firstEmiMonth: l.first_emi_month,
+  } as Loan
   if (!loanSchedule(loan).includes(month)) throw new HttpError(400, 'This loan has no EMI in that month')
   return { mandalId, table: 'emi_paid', column: 'loan_id', id, month, due: emiAmount(loan, month) }
 }

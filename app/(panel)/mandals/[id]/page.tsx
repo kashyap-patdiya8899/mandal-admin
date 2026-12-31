@@ -43,10 +43,10 @@ export default function Overview() {
         <h2>Cash book</h2>
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Month</th><th className="num">Opening</th><th className="num">Savings</th><th className="num">Loan EMI</th><th className="num">Loans given</th><th className="num">Closing</th></tr></thead>
+            <thead><tr><th>Month</th><th className="num">Opening</th><th className="num">Savings</th><th className="num">Loan EMI</th>{d.settings.reducing && <th className="num">Interest</th>}<th className="num">Loans given</th><th className="num">Closing</th></tr></thead>
             <tbody>
               {cashBook(d).reverse().map((r) => (
-                <tr key={r.month}><td>{monthLabel(r.month)}</td><td className="num">{rupee(r.opening)}</td><td className="num">{rupee(r.savings)}</td><td className="num">{rupee(r.emi)}</td><td className="num">{rupee(r.disbursed)}</td><td className="num strong">{rupee(r.closing)}</td></tr>
+                <tr key={r.month}><td>{monthLabel(r.month)}</td><td className="num">{rupee(r.opening)}</td><td className="num">{rupee(r.savings)}</td><td className="num">{rupee(r.emi - r.interest)}</td>{d.settings.reducing && <td className="num">{rupee(r.interest)}</td>}<td className="num">{rupee(r.disbursed)}</td><td className="num strong">{rupee(r.closing)}</td></tr>
               ))}
             </tbody>
           </table>

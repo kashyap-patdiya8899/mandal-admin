@@ -28,6 +28,7 @@ export async function readRegister(db: Db, user: User): Promise<AppData> {
       accountId: l.account_id,
       amount: l.amount,
       deductionPct: l.deduction_pct,
+      reducing: l.reducing || undefined,
       disbursed: l.disbursed,
       emi: l.emi,
       tenure: l.tenure,
@@ -91,10 +92,10 @@ export async function writeRegister(db: Db, mandalId: number, d: AppData) {
 export async function insertLoan(db: Db, mandalId: number, l: Loan, paid: Record<string, Payment>) {
   await db.query(
     `insert into loans (mandal_id, id, account_id, amount, deduction_pct, disbursed, emi, tenure, given_month, first_emi_month,
-       note, reg_no, borrower_name, guarantor, needs_check)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+       note, reg_no, borrower_name, guarantor, needs_check, reducing)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
     [mandalId, l.id, l.accountId, l.amount, l.deductionPct, l.disbursed, l.emi, l.tenure, l.givenMonth, l.firstEmiMonth,
-      l.note ?? null, l.regNo ?? null, l.borrowerName ?? null, l.guarantor ?? null, !!l.needsCheck],
+      l.note ?? null, l.regNo ?? null, l.borrowerName ?? null, l.guarantor ?? null, !!l.needsCheck, !!l.reducing],
   )
   await db.query(
     `insert into emi_paid (mandal_id, loan_id, month, amount, claimed)

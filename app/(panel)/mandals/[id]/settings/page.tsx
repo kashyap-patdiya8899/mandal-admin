@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const [monthly, setMonthly] = useState(String(s.monthlySaving))
   const [pct, setPct] = useState(String(s.defaultDeductionPct))
   const [tenure, setTenure] = useState(String(s.defaultTenure))
+  const [reducing, setReducing] = useState(!!s.reducing)
   const [rules, setRules] = useState<Rule[]>(() =>
     s.loanRules.map((r, i) => ({ key: `r${i}`, min: String(r.minAmount), max: r.maxAmount === null ? '' : String(r.maxAmount), pct: String(r.deductionPct), tenure: String(r.tenure) })),
   )
@@ -32,7 +33,7 @@ export default function SettingsPage() {
   function saveRules(e: FormEvent) {
     e.preventDefault()
     const loanRules = rules.map((r) => ({ minAmount: Number(r.min), maxAmount: r.max === '' ? null : Number(r.max), deductionPct: Number(r.pct), tenure: Number(r.tenure) }))
-    run('PATCH', 'settings', { defaultDeductionPct: Number(pct), defaultTenure: Number(tenure), loanRules }, 'Loan rules saved. They apply to new loans.')
+    run('PATCH', 'settings', { defaultDeductionPct: Number(pct), defaultTenure: Number(tenure), loanRules, reducing }, 'Loan rules saved. They apply to new loans.')
   }
   function backup() {
     const a = document.createElement('a')
@@ -56,15 +57,21 @@ export default function SettingsPage() {
       </form>
       <form className="card stack" onSubmit={saveRules}>
         <h2>Loan rules</h2>
+        <Field label="How interest is taken">
+          <select value={reducing ? 'reducing' : 'kept'} onChange={(e) => setReducing(e.target.value === 'reducing')}>
+            <option value="kept">Kept back when the loan is given</option>
+            <option value="reducing">Every month, on what is still owed (reducing)</option>
+          </select>
+        </Field>
         <div className="two">
-          <Field label="Normal interest kept back (%)"><input type="number" min={0} max={99} step="any" required value={pct} onChange={(e) => setPct(e.target.value)} /></Field>
+          <Field label={reducing ? 'Normal interest a month (%)' : 'Normal interest kept back (%)'}><input type="number" min={0} max={99} step="any" required value={pct} onChange={(e) => setPct(e.target.value)} /></Field>
           <Field label="Normal number of EMIs"><input type="number" min={1} max={120} required value={tenure} onChange={(e) => setTenure(e.target.value)} /></Field>
         </div>
         {rules.map((r) => (
           <div key={r.key} className="rule">
             <Field label="From (₹)"><input type="number" min={0} required value={r.min} onChange={(e) => edit(r.key, { min: e.target.value })} /></Field>
             <Field label="To (₹)"><input type="number" min={1} placeholder="No limit" value={r.max} onChange={(e) => edit(r.key, { max: e.target.value })} /></Field>
-            <Field label="Interest (%)"><input type="number" min={0} max={99} step="any" required value={r.pct} onChange={(e) => edit(r.key, { pct: e.target.value })} /></Field>
+            <Field label={reducing ? 'Interest a month (%)' : 'Interest (%)'}><input type="number" min={0} max={99} step="any" required value={r.pct} onChange={(e) => edit(r.key, { pct: e.target.value })} /></Field>
             <Field label="EMIs"><input type="number" min={1} max={120} required value={r.tenure} onChange={(e) => edit(r.key, { tenure: e.target.value })} /></Field>
             <button type="button" className="plain bad-text" onClick={() => setRules(rules.filter((x) => x.key !== r.key))}>Remove</button>
           </div>

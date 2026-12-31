@@ -7,8 +7,8 @@ import type { MandalRow } from '@/server/panel'
 import { rupee } from '@/shared/src/lib/calc'
 import { monthLabel } from '@/shared/src/lib/months'
 
-const cash = (m: MandalRow) => m.savings + m.emiReceived - m.cashGiven
-const due = (m: MandalRow) => m.loaned - m.emiReceived
+const cash = (m: MandalRow) => m.cashInHand
+const due = (m: MandalRow) => m.outstanding
 
 export default function Mandals() {
   const [mandals, setMandals] = useState<MandalRow[]>()

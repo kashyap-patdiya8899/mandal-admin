@@ -16,11 +16,16 @@ export interface Loan {
   accountId: number
   /** Amount the member repays in total, e.g. 50,000. */
   amount: number
-  /** Percent kept back when the loan is given, e.g. 10 → 5,000 kept on a 50,000 loan. */
+  /** Percent kept back when the loan is given, e.g. 10 → 5,000 kept on a 50,000 loan. With `reducing`: percent a month. */
   deductionPct: number
+  /**
+   * Nothing is kept back; each month the member pays `emi` plus interest on what was still owed.
+   * 50,000 at 1% in 10 EMIs: 5,000 + 500, then 5,000 + 450, … and 5,000 + 50 last.
+   */
+  reducing?: boolean
   /** Cash actually handed over, e.g. 45,000. */
   disbursed: number
-  /** Monthly instalment, e.g. 5,000. */
+  /** Monthly instalment, e.g. 5,000. With `reducing`, the interest comes on top. */
   emi: number
   /** Number of instalments, e.g. 10. */
   tenure: number
@@ -56,6 +61,10 @@ export interface Settings {
   defaultTenure: number
   /** Amount-based terms; the defaults above apply when none matches. */
   loanRules: LoanRule[]
+  /** New loans are of the `reducing` kind, and every loan percentage above is a month's interest. */
+  reducing?: boolean
+  /** For a mandal that was already running: cash at the start of this month. The cash book begins here. */
+  opening?: { month: MonthKey; cash: number }
 }
 
 /** admin: everything, including logins. owner: whole register and loan rules. member: own accounts, read only. */
@@ -86,7 +95,7 @@ export interface AppData {
   /** Monthly saving received: month → account id → payment. */
   savings: Record<MonthKey, Record<number, Payment>>
   loans: Loan[]
-  /** Instalments received: loan id → month → payment. */
+  /** Instalments received, with interest for `reducing` loans: loan id → month → payment. */
   emiPaid: Record<string, Record<MonthKey, Payment>>
   /** Members only: loans on their accounts that are hidden until the admin confirms whose they are. */
   unconfirmedLoans?: number

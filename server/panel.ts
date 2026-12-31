@@ -3,7 +3,9 @@ import { allowAttempt, checkPassword, DUMMY_HASH } from '../shared/server/auth'
 import type { Db } from '../shared/server/db'
 import { createAllLogins } from '../shared/server/logins'
 import { createMandal } from '../shared/server/mandals'
+import { readRegister } from '../shared/server/register'
 import { HttpError, int, memberName, month, password, text, username } from '../shared/server/validate'
+import { computeStats } from '../shared/src/lib/calc'
 import { randomPassword } from '../shared/src/lib/password'
 import type { User } from '../shared/src/lib/types'
 import { currentAdmin, endSession, saveSuperAdmin, startSession } from './platform'
@@ -94,31 +96,29 @@ export interface MandalRow {
   accounts: number
   logins: number
   savings: number
-  emiReceived: number
-  cashGiven: number
-  /** All loans, as the amount to repay. */
-  loaned: number
+  cashInHand: number
+  /** Loans still to be repaid. */
+  outstanding: number
   activeLoans: number
   /** Payments entered by members that nobody has confirmed. */
   toConfirm: number
 }
 
-/** Every mandal with its totals. Cash in hand = savings + EMIs received − cash given. */
+/** Every mandal with its totals, worked out by the same rules as inside the mandal. */
 export async function listMandals(db: Db): Promise<MandalRow[]> {
   const { rows } = await db.query(
     `select m.id, m.settings->>'mandalName' as name, m.settings->>'startMonth' as "startMonth", (m.settings->>'monthlySaving')::int as "monthlySaving",
        (select person from accounts x where x.mandal_id = m.id and x.is_owner order by x.id limit 1) as owner,
        (select count(*) from accounts x where x.mandal_id = m.id)::int as accounts,
        (select count(*) from users x where x.mandal_id = m.id and x.active)::int as logins,
-       (select coalesce(sum(amount), 0) from savings x where x.mandal_id = m.id)::float8 as savings,
-       (select coalesce(sum(amount), 0) from emi_paid x where x.mandal_id = m.id)::float8 as "emiReceived",
-       (select coalesce(sum(disbursed), 0) from loans x where x.mandal_id = m.id)::float8 as "cashGiven",
-       (select coalesce(sum(amount), 0) from loans x where x.mandal_id = m.id)::float8 as loaned,
-       (select count(*) from loans l where l.mandal_id = m.id and l.amount >
-          (select coalesce(sum(amount), 0) from emi_paid e where e.mandal_id = l.mandal_id and e.loan_id = l.id))::int as "activeLoans",
        (select count(*) from savings x where x.mandal_id = m.id and x.claimed > 0)::int
          + (select count(*) from emi_paid x where x.mandal_id = m.id and x.claimed > 0)::int as "toConfirm"
      from mandals m order by m.id`,
   )
-  return rows
+  const out: MandalRow[] = []
+  for (const m of rows) {
+    const s = computeStats(await readRegister(db, { id: 0, mandalId: m.id, username: '', name: '', role: 'admin', active: true, accountIds: [] }))
+    out.push({ ...m, savings: s.savingsCollected, cashInHand: s.cashInHand, outstanding: s.outstanding, activeLoans: s.activeLoans })
+  }
+  return out
 }
