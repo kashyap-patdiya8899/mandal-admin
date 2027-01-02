@@ -1,7 +1,7 @@
 // Copied from mandal-savings by scripts/sync-shared.mjs. Do not edit here.
 import { randomUUID } from 'node:crypto'
-import type { Loan, Payment, User } from '../src/lib/types'
-import { emiAmount, loanFigures, loanSchedule } from '../src/lib/calc'
+import type { Loan, Payment, Settings, User } from '../src/lib/types'
+import { emiAmount, loanFigures, loanSchedule, nearestEmi, penaltyFor, periodPct } from '../src/lib/calc'
 import type { Db } from './db'
 import * as auth from './auth'
 import * as v from './validate'
@@ -104,7 +104,8 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
       await db.tx(async (t) => {
         const confirmed = await lockPayment(t, p)
         if (confirmed + claimed > p.due) throw new HttpError(400, `Only ₹${p.due - confirmed} is left to pay here`)
-        await savePayment(t, p, confirmed + claimed, claimed)
+        if (confirmed === p.due) return // settled with the owner, penalty included
+        await savePayment(t, p, confirmed + claimed, claimed, today())
       })
       return state()
     }
@@ -115,24 +116,32 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
   switch (key) {
     case 'PUT savings': {
       const month = v.month(body.month)
-      await db.query(
-        v.bool(body.paid, 'payment')
-          ? `insert into savings (mandal_id, account_id, month, amount)
-             select a.mandal_id, a.id, $2, (m.settings->>'monthlySaving')::int
-             from accounts a join mandals m on m.id = a.mandal_id where m.id = $1
-             on conflict (mandal_id, account_id, month) do update set amount = excluded.amount, claimed = 0`
-          : 'delete from savings where mandal_id = $1 and month = $2',
-        [mandalId, month],
-      )
+      if (v.bool(body.paid, 'payment')) {
+        const settings = await readSettings(db, mandalId)
+        const paidOn = settings.penalty ? paidDay(body.paidOn) : null
+        // Who had already paid in full keeps their own date and penalty.
+        await db.query(
+          `insert into savings (mandal_id, account_id, month, amount, penalty, paid_on)
+           select mandal_id, id, $2, $3, $4, $5 from accounts where mandal_id = $1
+           on conflict (mandal_id, account_id, month) do update set amount = excluded.amount, claimed = 0,
+             penalty = case when savings.amount >= excluded.amount then savings.penalty else excluded.penalty end,
+             paid_on = case when savings.amount >= excluded.amount then savings.paid_on else excluded.paid_on end`,
+          [mandalId, month, settings.monthlySaving, paidOn ? penaltyFor(settings, 'saving', month, paidOn) : 0, paidOn],
+        )
+      } else await db.query('delete from savings where mandal_id = $1 and month = $2', [mandalId, month])
       return state()
     }
     // What was received in total for one saving or EMI. 0 removes it.
     case 'PUT payment': {
       const p = await target(db, mandalId, body)
       const amount = v.int(body.amount, `amount, up to ₹${p.due}`, 0, p.due)
+      const paidOn = paidDay(body.paidOn)
+      // The owner may let someone off a part of the penalty, or all of it.
+      const most = penaltyFor(p.settings, p.kind, p.month, paidOn)
+      const penalty = body.penalty === undefined ? most : v.int(body.penalty, `penalty, up to ₹${most}`, 0, most)
       await db.tx(async (t) => {
         await lockPayment(t, p)
-        await savePayment(t, p, amount, 0)
+        await savePayment(t, p, amount, 0, paidOn, penalty)
       })
       return state()
     }
@@ -147,19 +156,22 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
       const accept = v.bool(body.accept, 'answer')
       const p = await target(db, mandalId, body)
       await db.tx(async (t) => {
-        const { rows } = await t.query(`select amount, claimed from ${p.table} where ${WHERE(p)} for update`, keyOf(p))
+        const { rows } = await t.query(`select amount, claimed, penalty, paid_on from ${p.table} where ${WHERE(p)} for update`, keyOf(p))
         if (!rows[0]?.claimed) return // already answered, or taken back
-        await savePayment(t, p, accept ? rows[0].amount : rows[0].amount - rows[0].claimed, 0)
+        await savePayment(t, p, accept ? rows[0].amount : rows[0].amount - rows[0].claimed, 0, rows[0].paid_on ?? today(), rows[0].penalty)
       })
       return state()
     }
     case 'POST loans': {
       const amount = v.int(body.amount, 'loan amount', 1, 100_000_000)
-      const deductionPct = v.pct(body.deductionPct)
+      const settings = await readSettings(db, mandalId)
       const tenure = v.tenure(body.tenure)
+      const fixedPct = periodPct(settings, tenure)
+      if (settings.loanPeriods && fixedPct === undefined)
+        throw new HttpError(400, `Loans here are for ${settings.loanPeriods.map((x) => x.months).join(', ')} months`)
+      const deductionPct = fixedPct ?? v.pct(body.deductionPct)
       if (amount < tenure) throw new HttpError(400, 'Loan amount is too small for that many EMIs')
-      const { rows } = await db.query(`select coalesce((settings->>'reducing')::boolean, false) as reducing from mandals where id = $1`, [mandalId])
-      const reducing: boolean = rows[0].reducing
+      const reducing = !!settings.reducing && !settings.loanPeriods
       const loan: Loan = {
         id: body.id === undefined ? randomUUID() : v.text(body.id, 'loan id', 60),
         accountId: v.int(body.accountId, 'account', 1, 100_000),
@@ -168,10 +180,11 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
         tenure,
         reducing: reducing || undefined,
         ...loanFigures(amount, deductionPct, tenure, reducing),
+        ...(settings.loanPeriods && { emi: nearestEmi(amount, tenure) }),
         givenMonth: v.month(body.givenMonth),
         firstEmiMonth: v.month(body.firstEmiMonth, 'first EMI month'),
         note: body.note ? v.text(body.note, 'note', 300) : undefined,
-        guarantor: body.guarantor ? v.text(body.guarantor, 'guarantor') : undefined,
+        guarantor: v.guarantors(body.guarantor, body.guarantor2, settings.guarantorsNeeded ?? 1),
       }
       if (loan.firstEmiMonth < loan.givenMonth) throw new HttpError(400, 'First EMI cannot be before the loan')
       const before = body.paidBefore === undefined ? undefined : v.month(body.paidBefore)
@@ -272,6 +285,8 @@ async function act(db: Db, user: User, key: string, id: string | undefined, body
 
 interface Target {
   mandalId: number
+  settings: Settings
+  kind: 'saving' | 'emi'
   table: 'savings' | 'emi_paid'
   column: 'account_id' | 'loan_id'
   id: number | string
@@ -282,17 +297,14 @@ interface Target {
 /** The saving or EMI a request is about. With `member`, it must belong to them. */
 async function target(db: Db, mandalId: number, body: Record<string, unknown>, member?: User): Promise<Target> {
   const month = v.month(body.month)
+  const settings = await readSettings(db, mandalId)
   const mine = (accountId: number) => !member || member.accountIds.includes(accountId)
   if (body.kind === 'saving') {
     const id = v.int(body.id, 'account', 1, 100_000)
-    const { rows } = await db.query(
-      `select (m.settings->>'monthlySaving')::int as due, m.settings->>'startMonth' as start
-       from accounts a join mandals m on m.id = a.mandal_id where m.id = $1 and a.id = $2`,
-      [mandalId, id],
-    )
+    const { rows } = await db.query('select 1 from accounts where mandal_id = $1 and id = $2', [mandalId, id])
     if (!rows[0] || !mine(id)) throw new HttpError(404, 'Account not found')
-    if (month < rows[0].start) throw new HttpError(400, 'The mandal had not started in that month')
-    return { mandalId, table: 'savings', column: 'account_id', id, month, due: rows[0].due }
+    if (month < settings.startMonth) throw new HttpError(400, 'The mandal had not started in that month')
+    return { mandalId, settings, kind: 'saving', table: 'savings', column: 'account_id', id, month, due: settings.monthlySaving }
   }
   const id = v.text(body.id, 'loan')
   const { rows } = await db.query('select account_id, amount, deduction_pct, reducing, emi, tenure, first_emi_month, needs_check from loans where mandal_id = $1 and id = $2', [
@@ -305,7 +317,7 @@ async function target(db: Db, mandalId: number, body: Record<string, unknown>, m
     amount: l.amount, deductionPct: l.deduction_pct, reducing: l.reducing, emi: l.emi, tenure: l.tenure, firstEmiMonth: l.first_emi_month,
   } as Loan
   if (!loanSchedule(loan).includes(month)) throw new HttpError(400, 'This loan has no EMI in that month')
-  return { mandalId, table: 'emi_paid', column: 'loan_id', id, month, due: emiAmount(loan, month) }
+  return { mandalId, settings, kind: 'emi', table: 'emi_paid', column: 'loan_id', id, month, due: emiAmount(loan, month) }
 }
 
 const WHERE = (p: Target) => `mandal_id = $1 and ${p.column} = $2 and month = $3`
@@ -318,21 +330,37 @@ async function lockPayment(t: Db, p: Target): Promise<number> {
   return rows[0]?.confirmed ?? 0
 }
 
-async function savePayment(db: Db, p: Target, amount: number, claimed: number) {
+const readSettings = async (db: Db, mandalId: number): Promise<Settings> =>
+  (await db.query('select settings from mandals where id = $1', [mandalId])).rows[0].settings
+
+/** The day a payment was received: today, or an earlier one. */
+function paidDay(x: unknown): string {
+  const on = x === undefined ? today() : v.day(x, 'payment date')
+  if (on > today()) throw new HttpError(400, 'The payment date is in the future')
+  return on
+}
+
+/** The day and the penalty are kept only once the payment is complete, and only where the mandal has a penalty rule. */
+async function savePayment(
+  db: Db, p: Target, amount: number, claimed: number, paidOn: string, penalty = penaltyFor(p.settings, p.kind, p.month, paidOn),
+) {
+  const complete = !!p.settings.penalty && amount >= p.due
   if (amount === 0) await db.query(`delete from ${p.table} where ${WHERE(p)}`, keyOf(p))
   else
     await db.query(
-      `insert into ${p.table} (mandal_id, ${p.column}, month, amount, claimed) values ($1, $2, $3, $4, $5)
-       on conflict (mandal_id, ${p.column}, month) do update set amount = excluded.amount, claimed = excluded.claimed`,
-      [...keyOf(p), amount, claimed],
+      `insert into ${p.table} (mandal_id, ${p.column}, month, amount, claimed, penalty, paid_on) values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (mandal_id, ${p.column}, month) do update
+         set amount = excluded.amount, claimed = excluded.claimed, penalty = excluded.penalty, paid_on = excluded.paid_on`,
+      [...keyOf(p), amount, claimed, complete ? penalty : 0, complete ? paidOn : null],
     )
 }
 
 const fullPayments = (l: Loan, before: string): Record<string, Payment> =>
   Object.fromEntries(loanSchedule(l).filter((m) => m < before).map((m) => [m, { amount: emiAmount(l, m) }]))
 
-/** The current month in India, wherever the server runs. */
-const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7)
+/** Today in India, wherever the server runs. */
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+const currentMonth = () => today().slice(0, 7)
 
 async function login(db: Db, req: Request, body: Record<string, unknown>) {
   const name = typeof body.username === 'string' ? body.username.trim().toLowerCase().slice(0, 60) : ''

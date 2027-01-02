@@ -1,5 +1,5 @@
 // Copied from mandal-savings by scripts/sync-shared.mjs. Do not edit here.
-import type { AppData, Loan, LoanRule, Payment, Role, Settings } from '../src/lib/types'
+import type { AppData, Loan, LoanPeriod, LoanRule, Payment, PenaltyRule, Role, Settings } from '../src/lib/types'
 import { emiAmount, loanSchedule } from '../src/lib/calc'
 
 export class HttpError extends Error {
@@ -37,6 +37,14 @@ export function bool(v: unknown, what: string): boolean {
 
 export function month(v: unknown, what = 'month'): string {
   if (typeof v !== 'string' || !/^20\d\d-(0[1-9]|1[0-2])$/.test(v)) throw bad(`Enter a valid ${what}`)
+  return v
+}
+
+/** A real day, as YYYY-MM-DD. */
+export function day(v: unknown, what = 'date'): string {
+  if (typeof v !== 'string' || !/^20\d\d-\d\d-\d\d$/.test(v)) throw bad(`Enter a valid ${what}`)
+  const d = new Date(`${v}T00:00:00Z`)
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v) throw bad(`Enter a valid ${what}`)
   return v
 }
 
@@ -92,6 +100,39 @@ export function loanRules(v: unknown): LoanRule[] {
   return rules
 }
 
+export function loanPeriods(v: unknown): LoanPeriod[] {
+  const periods = list(v, 'loan periods', 20)
+    .map((x) => {
+      const o = obj(x, 'loan period')
+      return { months: tenure(o.months), deductionPct: pct(o.deductionPct) }
+    })
+    .sort((a, b) => a.months - b.months)
+  if (!periods.length) throw bad('Keep at least one loan period')
+  if (new Set(periods.map((p) => p.months)).size !== periods.length) throw bad('The same loan period is there twice')
+  return periods
+}
+
+const guarantorsNeeded = (v: unknown) => int(v, 'number of guarantors, 1 or 2', 1, 2) as 1 | 2
+
+/** The guarantors of a new loan, as one text. The first is always needed. */
+export function guarantors(first: unknown, second: unknown, needed: 1 | 2): string {
+  const name = (x: unknown) => (typeof x === 'string' ? x.trim().replace(/\s+/g, ' ') : '')
+  if (!name(first)) throw bad('Enter the first guarantor')
+  if (needed === 2 && !name(second)) throw bad('Enter the second guarantor. This mandal needs two for every loan.')
+  const names = [first, second].filter(name).map((x) => text(name(x), 'guarantor'))
+  if (names.length === 2 && names[0].toLowerCase() === names[1].toLowerCase()) throw bad('The two guarantors must be different people')
+  return names.join(', ')
+}
+
+export function penaltyRule(v: unknown): PenaltyRule {
+  const o = obj(v, 'penalty')
+  return {
+    dueDay: int(o.dueDay, 'due day, from 1 to 28', 1, 28),
+    savingPerDay: int(o.savingPerDay, 'penalty a day for the monthly EMI', 0, 100_000),
+    emiPerDay: int(o.emiPerDay, 'penalty a day for the loan EMI', 0, 100_000),
+  }
+}
+
 /** A person's name. "/" is kept for numbering their accounts, as in "Kirit/2". */
 export function memberName(v: unknown): string {
   const name = text(v, 'member name', 40).replace(/\s+/g, ' ')
@@ -114,6 +155,9 @@ export function settingsPatch(o: Obj): Partial<Settings> {
   if (o.defaultDeductionPct !== undefined) out.defaultDeductionPct = pct(o.defaultDeductionPct)
   if (o.defaultTenure !== undefined) out.defaultTenure = tenure(o.defaultTenure)
   if (o.loanRules !== undefined) out.loanRules = loanRules(o.loanRules)
+  if (o.loanPeriods !== undefined) out.loanPeriods = loanPeriods(o.loanPeriods)
+  if (o.guarantorsNeeded !== undefined) out.guarantorsNeeded = guarantorsNeeded(o.guarantorsNeeded)
+  if (o.penalty !== undefined) out.penalty = penaltyRule(o.penalty)
   if (o.reducing !== undefined) out.reducing = bool(o.reducing, 'kind of interest')
   return out
 }
@@ -121,7 +165,12 @@ export function settingsPatch(o: Obj): Partial<Settings> {
 function payment(v: unknown, due: number): Payment {
   const p = obj(v, 'payment')
   const amount = int(p.amount, 'payment', 1, due)
-  return { amount, claimed: p.claimed === undefined ? undefined : int(p.claimed, 'payment', 1, amount) }
+  return {
+    amount,
+    claimed: p.claimed === undefined ? undefined : int(p.claimed, 'payment', 1, amount),
+    ...(p.paidOn !== undefined && { paidOn: day(p.paidOn) }),
+    ...(p.penalty !== undefined && { penalty: int(p.penalty, 'penalty', 1, 100_000_000) }),
+  }
 }
 
 /** Check a backup file completely before it replaces the register. */
@@ -193,6 +242,10 @@ export function backup(v: unknown): AppData {
     return loan
   })
 
+  const oldPenalties =
+    s.oldPenalties === undefined
+      ? undefined
+      : Object.fromEntries(Object.entries(obj(s.oldPenalties, 'penalties')).map(([m, x]) => [month(m), int(x, 'penalty', 0, 100_000_000)]))
   const opening = s.opening === undefined ? undefined : obj(s.opening, 'opening balance')
   return {
     version: 2,
@@ -205,6 +258,10 @@ export function backup(v: unknown): AppData {
       loanRules: loanRules(s.loanRules ?? []), // older backups have none
       reducing: s.reducing === true || undefined,
       opening: opening && { month: month(opening.month), cash: int(opening.cash, 'opening balance', 0, 1_000_000_000) },
+      loanPeriods: s.loanPeriods === undefined ? undefined : loanPeriods(s.loanPeriods),
+      penalty: s.penalty === undefined ? undefined : penaltyRule(s.penalty),
+      oldPenalties,
+      guarantorsNeeded: s.guarantorsNeeded === undefined ? undefined : guarantorsNeeded(s.guarantorsNeeded),
     },
     accounts,
     savings,

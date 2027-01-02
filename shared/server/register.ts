@@ -2,7 +2,14 @@
 import type { AppData, Loan, Payment, User } from '../src/lib/types'
 import type { Db } from './db'
 
-const payment = (r: { amount: number; claimed: number }): Payment => ({ amount: r.amount, claimed: r.claimed || undefined })
+const payment = (r: { amount: number; claimed: number; penalty: number; paid_on: string | null }): Payment => ({
+  amount: r.amount,
+  claimed: r.claimed || undefined,
+  ...(r.paid_on && { paidOn: r.paid_on }),
+  ...(r.penalty && { penalty: r.penalty }),
+})
+
+const columns = (p: Payment) => ({ amount: p.amount, claimed: p.claimed ?? 0, penalty: p.penalty ?? 0, paid_on: p.paidOn ?? null })
 
 /** The register as this user may see it. Members get only their own accounts. */
 export async function readRegister(db: Db, user: User): Promise<AppData> {
@@ -11,10 +18,10 @@ export async function readRegister(db: Db, user: User): Promise<AppData> {
   const [settings, accounts, savings, loanRows, emis] = await Promise.all([
     db.query('select settings from mandals where id = $1', [user.mandalId]),
     db.query('select * from accounts where mandal_id = $1 and ($2 or id = any($3::int[])) order by id', own),
-    db.query('select month, account_id, amount, claimed from savings where mandal_id = $1 and ($2 or account_id = any($3::int[])) order by month, account_id', own),
+    db.query('select month, account_id, amount, claimed, penalty, paid_on from savings where mandal_id = $1 and ($2 or account_id = any($3::int[])) order by month, account_id', own),
     db.query('select * from loans where mandal_id = $1 and ($2 or account_id = any($3::int[])) order by given_month, reg_no, id', own),
     db.query(
-      `select e.loan_id, e.month, e.amount, e.claimed from emi_paid e join loans l on l.mandal_id = e.mandal_id and l.id = e.loan_id
+      `select e.loan_id, e.month, e.amount, e.claimed, e.penalty, e.paid_on from emi_paid e join loans l on l.mandal_id = e.mandal_id and l.id = e.loan_id
        where e.mandal_id = $1 and ($2 or l.account_id = any($3::int[])) order by e.month`,
       own,
     ),
@@ -77,12 +84,12 @@ export async function writeRegister(db: Db, mandalId: number, d: AppData) {
     )
   }
   const savings = Object.entries(d.savings).flatMap(([month, byAccount]) =>
-    Object.entries(byAccount).map(([id, p]) => ({ account_id: Number(id), month, amount: p.amount, claimed: p.claimed ?? 0 })),
+    Object.entries(byAccount).map(([id, p]) => ({ account_id: Number(id), month, ...columns(p) })),
   )
   await db.query(
-    `insert into savings (mandal_id, account_id, month, amount, claimed)
-     select $1, account_id, month, amount, claimed
-     from jsonb_to_recordset($2::jsonb) as x(account_id int, month text, amount int, claimed int)`,
+    `insert into savings (mandal_id, account_id, month, amount, claimed, penalty, paid_on)
+     select $1, account_id, month, amount, claimed, penalty, paid_on
+     from jsonb_to_recordset($2::jsonb) as x(account_id int, month text, amount int, claimed int, penalty int, paid_on text)`,
     [mandalId, JSON.stringify(savings)],
   )
   for (const l of d.loans) await insertLoan(db, mandalId, l, d.emiPaid[l.id] ?? {})
@@ -98,8 +105,9 @@ export async function insertLoan(db: Db, mandalId: number, l: Loan, paid: Record
       l.note ?? null, l.regNo ?? null, l.borrowerName ?? null, l.guarantor ?? null, !!l.needsCheck, !!l.reducing],
   )
   await db.query(
-    `insert into emi_paid (mandal_id, loan_id, month, amount, claimed)
-     select $1, $2, month, amount, claimed from jsonb_to_recordset($3::jsonb) as x(month text, amount int, claimed int)`,
-    [mandalId, l.id, JSON.stringify(Object.entries(paid).map(([month, p]) => ({ month, amount: p.amount, claimed: p.claimed ?? 0 })))],
+    `insert into emi_paid (mandal_id, loan_id, month, amount, claimed, penalty, paid_on)
+     select $1, $2, month, amount, claimed, penalty, paid_on
+     from jsonb_to_recordset($3::jsonb) as x(month text, amount int, claimed int, penalty int, paid_on text)`,
+    [mandalId, l.id, JSON.stringify(Object.entries(paid).map(([month, p]) => ({ month, ...columns(p) })))],
   )
 }

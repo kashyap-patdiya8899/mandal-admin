@@ -58,6 +58,8 @@ const SCHEMA = [
     month text not null,
     amount int not null,
     claimed int not null default 0,
+    penalty int not null default 0,
+    paid_on text,
     primary key (mandal_id, account_id, month),
     foreign key (mandal_id, account_id) references accounts on delete cascade
   )`,
@@ -87,6 +89,8 @@ const SCHEMA = [
     month text not null,
     amount int not null,
     claimed int not null default 0,
+    penalty int not null default 0,
+    paid_on text,
     primary key (mandal_id, loan_id, month),
     foreign key (mandal_id, loan_id) references loans on delete cascade
   )`,
@@ -165,6 +169,9 @@ const ADD_MANDALS = [
 /** Loans used to have only interest that is kept back at the start. */
 const ADD_REDUCING = ['alter table loans add column reducing boolean not null default false']
 
+/** Payments used to have no penalty and no date. */
+const ADD_PENALTY = ['savings', 'emi_paid'].map((t) => `alter table ${t} add column penalty int not null default 0, add column paid_on text`)
+
 const has = async (db: Db, table: string, column: string) =>
   (
     await db.query('select 1 from information_schema.columns where table_schema = current_schema() and table_name = $1 and column_name = $2', [
@@ -175,16 +182,16 @@ const has = async (db: Db, table: string, column: string) =>
 
 /** Create the tables, or bring an older database up to date. Quick when there is nothing to do. */
 export async function ensureSchema(db: Db) {
-  const ready = async (x: Db) => (await has(x, 'mandals', 'id')) && (await has(x, 'loans', 'reducing'))
+  const ready = async (x: Db) => (await has(x, 'mandals', 'id')) && (await has(x, 'emi_paid', 'penalty'))
   if (await ready(db)) return
   await db.tx(async (t) => {
     await t.query('select pg_advisory_xact_lock(20250115)') // one server at a time
     if (await ready(t)) return
     const steps = (await has(t, 'mandals', 'id'))
-      ? ADD_REDUCING
+      ? [...((await has(t, 'loans', 'reducing')) ? [] : ADD_REDUCING), ...ADD_PENALTY]
       : !(await has(t, 'settings', 'id'))
         ? SCHEMA
-        : [...((await has(t, 'emi_paid', 'amount')) ? [] : ADD_AMOUNTS), ...ADD_MANDALS, ...ADD_REDUCING]
+        : [...((await has(t, 'emi_paid', 'amount')) ? [] : ADD_AMOUNTS), ...ADD_MANDALS, ...ADD_REDUCING, ...ADD_PENALTY]
     for (const sql of steps) await t.query(sql)
   })
 }

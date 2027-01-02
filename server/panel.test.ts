@@ -93,7 +93,7 @@ test('members, payments and loans of a mandal are managed from the panel, and on
   const other = await panel('GET', `m/${second.mandalId}/data`)
   await panel('POST', at('accounts'), { names: ['Mayur', 'Jay', 'Jay'] })
   for (const month of ['2026-08', '2026-09']) await panel('PUT', at('savings'), { month, paid: true })
-  const loan = { id: 'l1', accountId: 2, amount: 5000, deductionPct: 10, tenure: 5, givenMonth: '2026-09', firstEmiMonth: '2026-10', paidBefore: '2026-12' }
+  const loan = { guarantor: 'Ramesh', id: 'l1', accountId: 2, amount: 5000, deductionPct: 10, tenure: 5, givenMonth: '2026-09', firstEmiMonth: '2026-10', paidBefore: '2026-12' }
   assert.equal((await panel('POST', at('loans'), loan)).status, 200)
   const r = await panel('PUT', at('payment'), { kind: 'emi', id: 'l1', month: '2026-12', amount: 400 })
   assert.deepEqual(r.data.accounts.map((a) => a.label), ['Ramesh', 'Mayur', 'Jay/1', 'Jay/2'])

@@ -2,7 +2,7 @@
 import { type FormEvent, Fragment, useState } from 'react'
 import { Field } from '@/components/ui'
 import { useMandal } from '@/lib/mandal'
-import { computeStats, emiAmount, emiInterest, emiReceived, emisLeft, isEmiPaid, loanOverdue, loanPreview, loanRemaining, loanSchedule, loanTerms, rupee } from '@/shared/src/lib/calc'
+import { computeStats, emiAmount, emiInterest, emiReceived, emisLeft, isEmiPaid, loanOverdue, loanPreview, loanRemaining, loanSchedule, loanTerms, nearestEmi, penaltyFor, periodPct, rupee } from '@/shared/src/lib/calc'
 import { addMonths, currentMonthKey, monthLabel } from '@/shared/src/lib/months'
 import type { Loan } from '@/shared/src/lib/types'
 
@@ -69,15 +69,16 @@ function LoanDetail({ loan: l }: { loan: Loan }) {
         {loanSchedule(l).map((m) => {
           const paid = isEmiPaid(d, l, m)
           const got = emiReceived(d, l, m)
+          const penalty = paid ? (d.emiPaid[l.id]?.[m]?.penalty ?? 0) : penaltyFor(d.settings, 'emi', m)
           return (
             <button key={m} disabled={saving} className={`chip ${paid ? 'on' : got ? 'part' : ''}`} aria-pressed={paid}
               onClick={() => run('PUT', 'payment', { kind: 'emi', id: l.id, month: m, amount: paid ? 0 : emiAmount(l, m) })}>
-              {monthLabel(m)}<span>{paid ? '✓ ' : got ? `${rupee(got)} of ` : ''}{rupee(emiAmount(l, m))}{l.reducing && ` (interest ${rupee(emiInterest(l, m))})`}</span>
+              {monthLabel(m)}<span>{paid ? '✓ ' : got ? `${rupee(got)} of ` : ''}{rupee(emiAmount(l, m))}{l.reducing && ` (interest ${rupee(emiInterest(l, m))})`}{penalty > 0 && ` + ${rupee(penalty)} penalty`}</span>
             </button>
           )
         })}
       </div>
-      <p className="muted small">Tap a month to mark its EMI as received or not. For a part payment, use Payments.</p>
+      <p className="muted small">Tap a month to mark its EMI as received or not. For a part payment, use Payments.{d.settings.penalty && ' A tap counts as paid today; for another day, use Payments too.'}</p>
       {l.note && <p>{l.note}</p>}
       <div className="actions">
         <select aria-label="Account" value={account} onChange={(e) => setAccount(Number(e.target.value))}>
@@ -105,19 +106,24 @@ function LoanForm({ onDone }: { onDone: () => void }) {
   const [first, setFirst] = useState(addMonths(now, 1))
   const [own, setOwn] = useState<{ pct?: string; tenure?: string }>({})
   const [guarantor, setGuarantor] = useState('')
+  const [guarantor2, setGuarantor2] = useState('')
+  const needTwo = d.settings.guarantorsNeeded === 2
   const [note, setNote] = useState('')
   const [before, setBefore] = useState(true)
   const terms = loanTerms(d.settings, Number(amount))
-  const pct = Number(own.pct ?? terms.deductionPct)
-  const tenure = Number(own.tenure ?? terms.tenure)
-  const figures = tenure > 0 ? loanPreview(Number(amount), pct, tenure, terms.reducing) : { disbursed: 0, emi: 0, interest: 0, first: 0, last: 0 }
+  const periods = d.settings.loanPeriods
+  const tenure = Number(own.tenure ?? (periods && periodPct(d.settings, terms.tenure) === undefined ? periods[0].months : terms.tenure))
+  const pct = periods ? (periodPct(d.settings, tenure) ?? 0) : Number(own.pct ?? terms.deductionPct)
+  const reducing = terms.reducing && !periods
+  const figures = tenure > 0 ? loanPreview(Number(amount), pct, tenure, reducing) : { disbursed: 0, emi: 0, interest: 0, first: 0, last: 0 }
+  const emi = periods ? nearestEmi(Number(amount), tenure) : figures.emi
   const cash = computeStats(d).cashInHand
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     const body = {
       id: crypto.randomUUID(), accountId: Number(accountId), amount: Number(amount), deductionPct: pct, tenure, givenMonth: given, firstEmiMonth: first,
-      guarantor: guarantor.trim() || undefined, note: note.trim() || undefined, paidBefore: first < now && before ? now : undefined,
+      guarantor: guarantor.trim(), guarantor2: guarantor2.trim() || undefined, note: note.trim() || undefined, paidBefore: first < now && before ? now : undefined,
     }
     if (await run('POST', 'loans', body, 'Loan added.')) onDone()
   }
@@ -133,17 +139,26 @@ function LoanForm({ onDone }: { onDone: () => void }) {
           </select>
         </Field>
         <Field label="Loan amount (₹)"><input type="number" min={1} required value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field label={terms.reducing ? 'Interest a month, reducing (%)' : 'Interest kept back (%)'}><input type="number" min={0} max={99} step="any" required value={own.pct ?? terms.deductionPct} onChange={(e) => setOwn({ ...own, pct: e.target.value })} /></Field>
+        {periods ? (
+          <Field label="Loan period">
+            <select value={tenure} onChange={(e) => setOwn({ tenure: e.target.value })}>
+              {periods.map((p) => <option key={p.months} value={p.months}>{p.months} months, {p.deductionPct}% kept back</option>)}
+            </select>
+          </Field>
+        ) : <>
+        <Field label={reducing ? 'Interest a month, reducing (%)' : 'Interest kept back (%)'}><input type="number" min={0} max={99} step="any" required value={own.pct ?? terms.deductionPct} onChange={(e) => setOwn({ ...own, pct: e.target.value })} /></Field>
         <Field label="Number of EMIs"><input type="number" min={1} max={120} required value={own.tenure ?? terms.tenure} onChange={(e) => setOwn({ ...own, tenure: e.target.value })} /></Field>
+        </>}
         <Field label="Month given"><input type="month" required value={given} onChange={(e) => { setGiven(e.target.value); if (e.target.value) setFirst(addMonths(e.target.value, 1)) }} /></Field>
         <Field label="First EMI month"><input type="month" required min={given} value={first} onChange={(e) => setFirst(e.target.value)} /></Field>
-        <Field label="Guarantor (optional)"><input maxLength={100} value={guarantor} onChange={(e) => setGuarantor(e.target.value)} /></Field>
+        <Field label="Guarantor 1 (required)"><input required maxLength={100} value={guarantor} onChange={(e) => setGuarantor(e.target.value)} /></Field>
+        <Field label={needTwo ? 'Guarantor 2 (required)' : 'Guarantor 2 (optional)'}><input required={needTwo} maxLength={100} value={guarantor2} onChange={(e) => setGuarantor2(e.target.value)} /></Field>
         <Field label="Note (optional)"><input maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
       </div>
       {first < now && (
         <label className="check"><input type="checkbox" checked={before} onChange={(e) => setBefore(e.target.checked)} />EMIs before {monthLabel(now)} are already received</label>
       )}
-      <p>Cash given <strong>{rupee(figures.disbursed)}</strong>, EMI <strong>{rupee(figures.emi)}</strong>{terms.reducing ? <> plus interest: <strong>{rupee(figures.first)}</strong> first, <strong>{rupee(figures.last)}</strong> last, {rupee(figures.interest)} interest in all.</> : ' a month.'} Cash in hand now: {rupee(cash)}.</p>
+      <p>Cash given <strong>{rupee(figures.disbursed)}</strong>, EMI <strong>{rupee(emi)}</strong>{reducing ? <> plus interest: <strong>{rupee(figures.first)}</strong> first, <strong>{rupee(figures.last)}</strong> last, {rupee(figures.interest)} interest in all.</> : ' a month.'} Cash in hand now: {rupee(cash)}.</p>
       {figures.disbursed > cash && <p className="bad-text">This is more than the cash in hand.</p>}
       <div className="actions">
         <button className="btn" disabled={saving}>Give loan</button>

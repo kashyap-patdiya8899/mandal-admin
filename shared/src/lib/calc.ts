@@ -1,6 +1,6 @@
 // Copied from mandal-savings by scripts/sync-shared.mjs. Do not edit here.
 import type { AppData, Loan, MonthKey, Settings } from './types'
-import { addMonths, currentMonthKey, diffMonths, monthRange } from './months'
+import { addMonths, currentMonthKey, diffMonths, monthRange, todayKey } from './months'
 
 export const rupee = (n: number) =>
   '₹' + Math.round(n).toLocaleString('en-IN')
@@ -18,6 +18,32 @@ export function loanSchedule(l: Loan): MonthKey[] {
 export function loanTerms(s: Settings, amount: number): { deductionPct: number; tenure: number; reducing: boolean } {
   const rule = s.loanRules.find((r) => amount >= r.minAmount && (r.maxAmount === null || amount <= r.maxAmount))
   return { deductionPct: rule?.deductionPct ?? s.defaultDeductionPct, tenure: rule?.tenure ?? s.defaultTenure, reducing: !!s.reducing }
+}
+
+/** What is kept back for a loan of this length, or undefined when the mandal does not offer it. */
+export const periodPct = (s: Settings, months: number) => s.loanPeriods?.find((p) => p.months === months)?.deductionPct
+
+/** EMI to the nearest rupee, as mandals with loan periods count it: 1,00,000 in 15 EMIs → 6,667. */
+export function nearestEmi(amount: number, tenure: number) {
+  const emi = Math.round(amount / tenure)
+  return emi * (tenure - 1) < amount ? emi : Math.floor(amount / tenure)
+}
+
+/** Penalty for paying what is due in `month` on the day `on`. */
+export function penaltyFor(s: Settings, kind: Claim['kind'], month: MonthKey, on: string = todayKey()): number {
+  if (!s.penalty) return 0
+  const due = `${month}-${String(s.penalty.dueDay).padStart(2, '0')}`
+  const days = Math.round((Date.parse(on) - Date.parse(due)) / 86_400_000)
+  return Math.max(0, days) * (kind === 'saving' ? s.penalty.savingPerDay : s.penalty.emiPerDay)
+}
+
+/** Penalty that would come on top if these unpaid months were paid today. */
+export const penaltyNow = (d: AppData, kind: Claim['kind'], months: MonthKey[]) => sum(months.map((m) => penaltyFor(d.settings, kind, m)))
+
+/** Penalties received for what was due in `month`. */
+function penaltyIn(d: AppData, month: MonthKey): number {
+  const paid = [...Object.values(d.savings[month] ?? {}), ...d.loans.flatMap((l) => d.emiPaid[l.id]?.[month] ?? [])]
+  return (d.settings.oldPenalties?.[month] ?? 0) + sum(paid.map((p) => p.penalty ?? 0))
 }
 
 /** Cash handed over and monthly EMI. The EMI is rounded down; the last one collects the difference. */
@@ -144,6 +170,8 @@ export interface Claim {
   month: MonthKey
   claimed: number
   due: number
+  /** Comes on top of `claimed`. */
+  penalty: number
 }
 
 /** Payments members entered that the owner has not confirmed, oldest month first. */
@@ -151,10 +179,10 @@ export function openClaims(d: AppData): Claim[] {
   const out: Claim[] = []
   for (const [month, byAccount] of Object.entries(d.savings))
     for (const [id, p] of Object.entries(byAccount))
-      if (p.claimed) out.push({ kind: 'saving', id: Number(id), accountId: Number(id), month, claimed: p.claimed, due: d.settings.monthlySaving })
+      if (p.claimed) out.push({ kind: 'saving', id: Number(id), accountId: Number(id), month, claimed: p.claimed, due: d.settings.monthlySaving, penalty: p.penalty ?? 0 })
   for (const l of d.loans)
     for (const [month, p] of Object.entries(d.emiPaid[l.id] ?? {}))
-      if (p.claimed) out.push({ kind: 'emi', id: l.id, accountId: l.accountId, month, claimed: p.claimed, due: emiAmount(l, month) })
+      if (p.claimed) out.push({ kind: 'emi', id: l.id, accountId: l.accountId, month, claimed: p.claimed, due: emiAmount(l, month), penalty: p.penalty ?? 0 })
   return out.sort((a, b) => a.month.localeCompare(b.month) || a.accountId - b.accountId)
 }
 
@@ -169,6 +197,7 @@ export interface Stats {
   emiCollected: number
   disbursed: number
   interestEarned: number
+  penalties: number
   cashInHand: number
   outstanding: number
   fundValue: number
@@ -177,12 +206,18 @@ export interface Stats {
   closedLoans: number
 }
 
+/** Every month that can have a penalty. */
+const penaltyMonths = (d: AppData): MonthKey[] => [
+  ...new Set([...Object.keys(d.savings), ...Object.keys(d.settings.oldPenalties ?? {}), ...d.loans.flatMap((l) => Object.keys(d.emiPaid[l.id] ?? {}))]),
+]
+
 /** Everything received less everything given; from the opening balance on, if there is one. */
 function cashNow(d: AppData): number {
   const { month: from, cash } = d.settings.opening ?? { month: '', cash: 0 }
   const months = Object.keys(d.savings).filter((m) => m >= from)
+  const penalties = sum(penaltyMonths(d).filter((m) => m >= from).map((m) => penaltyIn(d, m)))
   const emis = d.loans.flatMap((l) => Object.entries(d.emiPaid[l.id] ?? {})).filter(([m]) => m >= from)
-  return cash + sum(months.map((m) => savingsIn(d, m))) + sum(emis.map(([, p]) => p.amount))
+  return cash + penalties + sum(months.map((m) => savingsIn(d, m))) + sum(emis.map(([, p]) => p.amount))
     - sum(d.loans.filter((l) => l.givenMonth >= from).map((l) => l.disbursed))
 }
 
@@ -201,12 +236,14 @@ export function computeStats(d: AppData): Stats {
   }
   const cashInHand = cashNow(d)
   const fundValue = cashInHand + outstanding
+  const penalties = sum(penaltyMonths(d).map((m) => penaltyIn(d, m)))
   return {
     savingsCollected,
     emiCollected,
     disbursed,
-    // Whatever the fund holds beyond the members' own savings.
-    interestEarned: fundValue - savingsCollected,
+    // Whatever the fund holds beyond the members' own savings and the penalties.
+    interestEarned: fundValue - savingsCollected - penalties,
+    penalties,
     cashInHand,
     outstanding,
     fundValue,
@@ -226,6 +263,7 @@ export interface MonthSummary {
   emiPaidCount: number
   emiDueCount: number
   disbursed: number
+  penalty: number
 }
 
 export function monthSummary(d: AppData, month: MonthKey): MonthSummary {
@@ -241,6 +279,7 @@ export function monthSummary(d: AppData, month: MonthKey): MonthSummary {
     emiExpected: due.reduce((s, l) => s + emiAmount(l, month), 0),
     emiPaidCount: paidLoans.length,
     emiDueCount: due.length,
+    penalty: penaltyIn(d, month),
     disbursed: d.loans.filter((l) => l.givenMonth === month).reduce((s, l) => s + l.disbursed, 0),
   }
 }
@@ -252,6 +291,7 @@ export interface CashBookRow {
   emi: number
   /** The interest in `emi`. */
   interest: number
+  penalty: number
   opening: number
   total: number
   disbursed: number
@@ -268,9 +308,10 @@ export function cashBook(d: AppData): CashBookRow[] {
     const emi = sum(d.loans.map((l) => emiReceived(d, l, month)))
     const interest = sum(d.loans.map((l) => interestReceived(d, l, month)))
     const disbursed = d.loans.filter((l) => l.givenMonth === month).reduce((s, l) => s + l.disbursed, 0)
-    const total = opening + savings + emi
+    const penalty = penaltyIn(d, month)
+    const total = opening + savings + emi + penalty
     const closing = total - disbursed
-    rows.push({ month, savings, emi, interest, opening, total, disbursed, closing })
+    rows.push({ month, savings, emi, interest, penalty, opening, total, disbursed, closing })
     opening = closing
   }
   return rows

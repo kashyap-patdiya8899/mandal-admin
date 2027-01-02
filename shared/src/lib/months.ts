@@ -30,6 +30,15 @@ export function currentMonthKey(): MonthKey {
   return toKey(d.getFullYear(), d.getMonth() + 1)
 }
 
+/** Today as YYYY-MM-DD. */
+export function todayKey(): string {
+  const d = new Date()
+  return `${currentMonthKey()}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** '2027-01-25' → '25 Jan 2027' */
+export const dayLabel = (day: string) => `${Number(day.slice(8))} ${monthLabel(day.slice(0, 7))}`
+
 export function monthLabel(k: MonthKey, long = false): string {
   const [y, m] = k.split('-').map(Number)
   const name = long
